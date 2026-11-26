@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import IOKit.ps
 import ServiceManagement
+import QuartzCore
 
 // MARK: - 设置存储
 
@@ -99,24 +100,25 @@ enum LoginItem {
 }
 
 // MARK: - 菜单栏图标（图形见 Glyph.swift）
-// 省电时电量填充变黄；拖入文件时信号弧变蓝
+// 省电时电量填充变黄；任何地方开始拖动文件时，平滑变形成蓝色的隔空投送标志，松手后变回
 
 enum BatteryIcon {
     static let k: CGFloat = 0.9
     static let bodyHeight: CGFloat = 11.8   // 比默认 11 稍高，菜单栏里不显得扁
-    static let size = NSSize(width: 28 * k, height: (bodyHeight + 2) * k)
+    static let canvas = NSSize(width: 28, height: 24.8)   // 设计坐标；高度留给隔空投送圆环
+    static let size = NSSize(width: canvas.width * k, height: canvas.height * k)
+    static let blue = NSColor.systemBlue
 
-    static func make(level: Int, lowPower: Bool, dropping: Bool = false, button: NSView?) -> NSImage {
+    /// - Parameter morph: 0 = 电池，1 = 隔空投送
+    static func make(level: Int, lowPower: Bool, morph: CGFloat = 0, button: NSView?) -> NSImage {
         let frac = CGFloat(max(0, min(100, level))) / 100
-        let colored = lowPower || dropping
+        let colored = lowPower || morph > 0
         let img = NSImage(size: size, flipped: false) { [weak button] _ in
             let draw = {
                 let t = NSAffineTransform(); t.scale(by: k); t.concat()
                 let ink: NSColor = colored ? NSColor.labelColor.withAlphaComponent(1) : .black
-                Glyph.draw(level: frac, ink: ink,
-                           fill: lowPower ? .systemYellow : ink,
-                           arcs: dropping ? .systemBlue : ink,
-                           bodyHeight: bodyHeight)
+                Glyph.drawMorph(t: morph, level: frac, ink: ink, fill: lowPower ? .systemYellow : ink,
+                                blue: blue, bodyHeight: bodyHeight, canvas: canvas)
             }
             // 彩色图需要按菜单栏当前的深/浅色来画
             if colored, let button { button.effectiveAppearance.performAsCurrentDrawingAppearance(draw) } else { draw() }
@@ -125,6 +127,84 @@ enum BatteryIcon {
         img.isTemplate = !colored
         img.accessibilityDescription = "BoltDrop"
         return img
+    }
+}
+
+// MARK: - 全局文件拖动检测
+// 不需要辅助功能权限：只监听鼠标按下，按住期间以 30Hz 查看系统拖放剪贴板是否出现了文件，松开即停止。
+// 平时完全不轮询。
+
+final class FileDragWatcher {
+    var onChange: (Bool) -> Void = { _ in }
+    private(set) var active = false
+    private var monitors: [Any] = []
+    private var timer: Timer?
+    private var startCount = 0
+    private let pb = NSPasteboard(name: .drag)
+    private static let fileTypes: Set<NSPasteboard.PasteboardType> = [
+        .fileURL, NSPasteboard.PasteboardType("NSFilenamesPboardType"),
+        NSPasteboard.PasteboardType("com.apple.NSFilePromiseItemMetaData"),
+        NSPasteboard.PasteboardType("com.apple.pasteboard.promised-file-url"),
+    ]
+
+    func start() {
+        let down: (NSEvent) -> Void = { [weak self] _ in self?.mouseDown() }
+        if let m = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown, handler: down) { monitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown, handler: { down($0); return $0 }) { monitors.append(m) }
+    }
+
+    private func mouseDown() {
+        startCount = pb.changeCount
+        timer?.invalidate()
+        let t = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.poll() }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func poll() {
+        guard NSEvent.pressedMouseButtons & 1 != 0 else {
+            timer?.invalidate(); timer = nil
+            set(false)
+            return
+        }
+        if !active, pb.changeCount != startCount,
+           let types = pb.types, !Self.fileTypes.isDisjoint(with: types) {
+            set(true)
+        }
+    }
+
+    private func set(_ on: Bool) {
+        guard on != active else { return }
+        active = on
+        onChange(on)
+    }
+}
+
+/// 以显示器刷新率推进 0...1 的变形进度
+final class MorphAnimator {
+    private(set) var value: CGFloat = 0
+    private var target: CGFloat = 0
+    private var timer: Timer?
+    private var last = CACurrentMediaTime()
+    var onFrame: () -> Void = {}
+
+    func animate(to t: CGFloat) {
+        target = t
+        guard timer == nil, value != target else { return }
+        last = CACurrentMediaTime()
+        let tm = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.step() }
+        RunLoop.main.add(tm, forMode: .common)
+        timer = tm
+    }
+
+    private func step() {
+        let now = CACurrentMediaTime()
+        let dt = CGFloat(now - last); last = now
+        let duration: CGFloat = target > value ? 0.46 : 0.38
+        let d = dt / duration
+        value = target > value ? min(target, value + d) : max(target, value - d)
+        onFrame()
+        if value == target { timer?.invalidate(); timer = nil }
     }
 }
 
@@ -144,12 +224,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     var settingsWindow: NSWindow?
     var lastLevel: Int?
     var runLoopSource: CFRunLoopSource?
-    var dropping = false { didSet { refreshIcon() } }
+    let dragWatcher = FileDragWatcher()
+    let morph = MorphAnimator()
     let state = AppState.shared
 
     func applicationDidFinishLaunching(_ note: Notification) {
         defaults.register(defaults: [
-            Keys.autoOnEnabled: true, Keys.autoOnThreshold: 20,
+            Keys.autoOnEnabled: true, Keys.autoOnThreshold: 25,
             Keys.autoOffEnabled: true, Keys.autoOffThreshold: 80,
         ])
 
@@ -162,6 +243,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             b.window?.registerForDraggedTypes([.fileURL])
             b.window?.delegate = self
         }
+
+        // 任何地方开始拖文件 → 图标变成隔空投送；松手 → 变回电池
+        morph.onFrame = { [weak self] in self?.refreshIcon() }
+        dragWatcher.onChange = { [weak self] on in self?.morph.animate(to: on ? 1 : 0) }
+        dragWatcher.start()
 
         // 系统低电量模式变化通知（包括在系统设置里手动切换）
         NotificationCenter.default.addObserver(self, selector: #selector(powerStateChanged),
@@ -268,7 +354,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let b = statusItem?.button else { return }
         let on = PowerMode.isOn
         let lvl = state.battery.level
-        b.image = BatteryIcon.make(level: lvl, lowPower: on, dropping: dropping, button: b)
+        b.image = BatteryIcon.make(level: lvl, lowPower: on, morph: morph.value, button: b)
         b.imagePosition = .imageOnly
         b.toolTip = "BoltDrop · 低电量模式\(on ? "已开启" : "已关闭")（\(lvl)%）\n单击切换，右键打开菜单，拖入文件可隔空投送"
     }
@@ -307,7 +393,7 @@ extension AppDelegate: NSDraggingDestination {
 
     func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
         guard !fileURLs(sender).isEmpty else { return [] }
-        dropping = true
+        morph.animate(to: 1)   // 兜底：万一全局检测没触发
         return .copy
     }
 
@@ -316,11 +402,11 @@ extension AppDelegate: NSDraggingDestination {
     }
 
     func draggingExited(_ sender: NSDraggingInfo?) {
-        dropping = false
+        if !dragWatcher.active { morph.animate(to: 0) }
     }
 
     func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        dropping = false
+        if !dragWatcher.active { morph.animate(to: 0) }
         let urls = fileURLs(sender)
         guard !urls.isEmpty, let airdrop = NSSharingService(named: .sendViaAirDrop) else { return false }
         // 拖放结束后再弹出隔空投送窗口
@@ -346,7 +432,7 @@ struct SettingsView: View {
     let toggle: () -> Void
 
     @AppStorage(Keys.autoOnEnabled) var autoOn = true
-    @AppStorage(Keys.autoOnThreshold) var low = 20
+    @AppStorage(Keys.autoOnThreshold) var low = 25
     @AppStorage(Keys.autoOffEnabled) var autoOff = true
     @AppStorage(Keys.autoOffThreshold) var high = 80
     @State var loginItem = LoginItem.isOn
@@ -396,7 +482,7 @@ struct SettingsView: View {
             Toggle("开机自动启动", isOn: Binding(get: { loginItem }, set: {
                 LoginItem.set($0); loginItem = LoginItem.isOn
             }))
-            Text("单击菜单栏图标切换低电量模式，右键打开菜单，把文件拖到图标上即可隔空投送。后台不轮询，只在电量变化时由系统唤醒。")
+            Text("单击菜单栏图标切换低电量模式，右键打开菜单，拖动文件时图标会变成隔空投送，放到图标上即可发送。后台不轮询，只在电量变化时由系统唤醒。")
                 .font(.system(size: 11)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }

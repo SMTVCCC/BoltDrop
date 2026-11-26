@@ -10,16 +10,18 @@
 </p>
 
 <p align="center">
-  <img src="docs/menubar.png" width="520" alt="菜单栏图标：关闭 / 低电量模式 / 拖入文件">
+  <img src="docs/menubar.png" width="520" alt="菜单栏图标：关闭 / 低电量模式 / 拖动文件">
+  <br>
+  <img src="docs/morph.gif" width="260" alt="拖动文件时，图标从电池变形成隔空投送标志">
 </p>
 
 ## 功能
 
 - **一键切换低电量模式**：单击菜单栏图标即可开启或关闭。开启时图标里的电量变成黄色。
-- **按电量自动切换**：电量降到设定值以下自动开启，充到设定值以上自动关闭（默认 20% / 80%，可调）。
-- **拖文件即隔空投送**：把一个或多个文件拖到菜单栏图标上，信号弧变蓝，松手即弹出隔空投送面板。
+- **按电量自动切换**：电量降到设定值以下自动开启，充到设定值以上自动关闭（默认 25% / 80%，可调）。
+- **拖文件即隔空投送**：在任何地方一开始拖动文件，菜单栏图标就会平滑变形成蓝色的隔空投送标志，提醒你可以投送；把文件放到图标上即弹出隔空投送面板，松手后图标变回电池。检测拖动不需要任何额外权限。
 - **开机自动启动**：首次运行时自动注册登录项，也可以在设置里关掉。
-- **非常省电**：没有任何定时轮询。只在电量或电源状态变化时由系统唤醒，空闲时 CPU 占用为 0。
+- **非常省电**：没有常驻轮询。只在电量或电源状态变化时由系统唤醒；只有按住鼠标时才会短暂检查是否在拖文件。空闲时 CPU 占用为 0。
 
 ## 使用
 
@@ -27,7 +29,8 @@
 | --- | --- |
 | 单击菜单栏图标 | 开启 / 关闭低电量模式 |
 | 右键（或按住 Control 单击）图标 | 菜单：电量信息、切换、设置、退出 |
-| 把文件拖到图标上 | 打开隔空投送 |
+| 在任何地方拖动文件 | 图标变成隔空投送标志，松手变回 |
+| 把文件放到图标上 | 打开隔空投送 |
 | 在「应用程序」里再次打开 BoltDrop | 打开设置窗口 |
 
 自动切换只在电量**跨过**阈值的那一刻触发，不会覆盖你刚刚的手动操作。
@@ -55,6 +58,7 @@ cd BoltDrop
 | `./build.sh` | 构建到 `build/BoltDrop.app` |
 | `./build.sh --install` | 构建、安装到 `/Applications` 并启动 |
 | `./build.sh --zip` | 构建并打包 `build/BoltDrop.zip`，用于发布 |
+| `./build.sh --docs` | 重新生成 `docs/` 里的示意图和动画 |
 | `UNIVERSAL=1 ./build.sh --zip` | 同时编译 Apple 芯片和 Intel 版本 |
 
 项目没有任何第三方依赖，也不需要 Xcode 工程，`swiftc` 直接编译。
@@ -92,6 +96,7 @@ defaults delete app.boltdrop.BoltDrop
 Sources/main.swift          应用：菜单栏、电池监听、低电量模式切换、隔空投送、设置窗口
 Sources/Glyph.swift         标志图形（菜单栏图标和应用图标共用）
 Tools/IconTool/main.swift   构建时生成应用图标
+Tools/DocsTool/main.swift   生成 README 里的示意图和动画（./build.sh --docs）
 Tools/MacErrors.h           个别 Command Line Tools 缺失头文件时的补丁（build.sh 自动使用）
 build.sh                    构建脚本
 ```
@@ -109,9 +114,9 @@ build.sh                    构建脚本
 **BoltDrop** is a tiny, dependency-free macOS menu bar app.
 
 - **Click** the icon to toggle Low Power Mode. The battery fill turns yellow when it's on.
-- **Auto switching**: turns Low Power Mode on below a battery level and off above another (defaults 20% / 80%).
-- **Drag files** onto the icon to send them with AirDrop.
-- Launches at login. There is no polling: it only wakes on battery and power-state change events, so it uses 0% CPU when idle.
+- **Auto switching**: turns Low Power Mode on below a battery level and off above another (defaults 25% / 80%).
+- **Drag files** anywhere and the icon smoothly morphs into a blue AirDrop symbol; drop them on the icon to send with AirDrop. It morphs back when you let go. No extra permissions needed.
+- Launches at login. No background polling: it wakes only on battery and power-state change events, and briefly checks for file drags only while the mouse button is held, so it uses 0% CPU when idle.
 
 Build with `./build.sh --install` (macOS 13+, Xcode or Command Line Tools).
 

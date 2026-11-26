@@ -3,12 +3,13 @@
 #   ./build.sh             只构建到 build/BoltDrop.app
 #   ./build.sh --install   构建并安装到 /Applications，然后启动
 #   ./build.sh --zip       构建并打包 build/BoltDrop.zip（用于 GitHub Release）
+#   ./build.sh --docs      构建并重新生成 docs/ 里 README 用的示意图和动画
 # 可选环境变量：UNIVERSAL=1 同时编译 arm64 + x86_64
 set -e
 cd "$(dirname "$0")"
 NAME=BoltDrop
 APP="build/$NAME.app"
-VERSION=1.0.0
+VERSION=1.1.0
 MIN_OS=13.0
 rm -rf build && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -81,5 +82,9 @@ case "$1" in
   --zip)
     ditto -c -k --keepParent "$APP" "build/$NAME.zip"
     echo "已打包 build/$NAME.zip"
+    ;;
+  --docs)
+    "${SWIFTC[@]}" Tools/DocsTool/main.swift Sources/Glyph.swift -o build/DocsTool
+    build/DocsTool docs
     ;;
 esac
